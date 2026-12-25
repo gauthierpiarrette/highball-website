@@ -379,6 +379,11 @@ def game_page(game, data, base):
     newest = reports[-1] if reports and not last else {}
     rep_date = str(newest.get("date") or "")[:10]
     rep_engine, rep_macos = newest.get("engine"), newest.get("macos")
+    # Reporters type these fields freely ("No idea sorry", two engines in one value, an engine with " · " in it),
+    # so a part counts only when it has the shape of an engine id or a macOS version. The rest is left out,
+    # as a part the report lacks is.
+    rep_engine = rep_engine if isinstance(rep_engine, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", rep_engine) else None
+    rep_macos = rep_macos if isinstance(rep_macos, str) and re.fullmatch(r"[0-9]+(\.[0-9]+){0,3}", rep_macos) else None
     if publisher_block:
         stamp = (f"tested {last}, stopped by the publisher" if last else "the publisher's choice, not a test result")
     elif blocked:
