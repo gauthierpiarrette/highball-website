@@ -88,3 +88,26 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # GitHub turns scheduled workflows off after 60 days without a commit to the repository, and this
+  # site rarely gets commits: the hourly rebuild stopped on 2026-12-19 and the database page went
+  # six days without new games until it was turned back on by hand (2026-12-25). Once a week the
+  # schedule enables its own workflow again through the API, which is what keepalive tools do to
+  # reset that clock (not measured here). The rebuild above does not depend on this job.
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow once a week
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Monday before 06 UTC, so a delayed hourly run still counts (a repeat is harmless)
+          if [ "$(date -u +%u)" = 1 ] && [ "$(date -u +%H)" -lt 6 ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/deploy.yml/enable"
+            echo "re-enabled"
+          else
+            echo "not Monday morning UTC, nothing to do"
+          fi
