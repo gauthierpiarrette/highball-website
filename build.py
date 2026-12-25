@@ -56,7 +56,9 @@ def report_url(title=None, appid=None):
     """The report form with the game already filled in: a report should cost one line."""
     from urllib.parse import urlencode
     q = {}
-    if title: q["title"] = title
+    if title:
+        q["title"] = title
+        q["game"] = title       # the form's required "Game or launcher" field (id game in report.yml)
     if appid: q["steam_appid"] = str(appid)
     return REPORT_FORM + ("&" + urlencode(q) if q else "")
 
@@ -85,7 +87,34 @@ def load(dbpath):
     # Required inputs: a malformed file must fail the build, not silently publish an empty site.
     d["derived"] = json.load(open(f"{dbpath}/db/derived/derived.json"))
     d["anticheat"] = json.load(open(f"{dbpath}/db/anticheat.json"))
+    d["steam_art"] = load_steam_art(dbpath)
     return d
+
+
+# highball-db Scripts/validate-db.py STEAM_ART_LINK: https, a lowercase *.steamstatic.com host, a plain path.
+STEAM_ART_LINK = re.compile(r"https://[a-z0-9-]+(\.[a-z0-9-]+)*\.steamstatic\.com/[A-Za-z0-9._~%/-]+")
+
+
+def load_steam_art(dbpath):
+    """Optional db/steam-art.json: Steam app id (a string) -> https URL of the game's header picture.
+    A game whose picture is not at the legacy CDN path showed a broken box (highball-db#1769), so the db can
+    name the right URL. Unlike the inputs above, a missing or unreadable file never fails the build: every
+    page then falls back to the legacy URL. An entry is used only when it is a plain https link on a
+    *.steamstatic.com host, the same rule as highball-db's validate-db, so a value that slipped past it can't
+    put another host's picture on a page."""
+    f = f"{dbpath}/db/steam-art.json"
+    if not os.path.exists(f):
+        return {}
+    try:
+        with open(f, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as e:
+        print(f"warning: ignoring {f}: {e}", file=sys.stderr)
+        return {}
+    if not isinstance(raw, dict):
+        print(f"warning: ignoring {f}: not a JSON object", file=sys.stderr)
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str) and STEAM_ART_LINK.fullmatch(v)}
 
 
 # ---------------------------------------------------------------- layout
@@ -94,7 +123,7 @@ def layout(*, title, desc, path, body, base, noindex=False, og_image=None, jsonl
            extra_head="", wide=False):
     """Wrap a body fragment in the site chrome. `path` is the absolute site path with trailing slash."""
     url = base.rstrip("/") + path
-    og = og_image or f"{base.rstrip('/')}/static/og.jpg"
+    og = html.escape(og_image or f"{base.rstrip('/')}/static/og.jpg")   # a db-supplied picture URL lands here
     nav = [("/database/", "Database", False), ("/vs/", "Compare", False),
            ("/docs/anti-cheat/", "Anti-cheat", True), ("/docs/install/", "Install", True),
            ("/docs/first-game/", "Guide", True),
@@ -182,8 +211,12 @@ def write(out, path, content):
 
 # ---------------------------------------------------------------- game pages
 
-def steam_art(appid):
-    return f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg" if appid else None
+def steam_art(appid, art_map=None):
+    """The header picture: the db's steam-art.json entry for the app id when it has one, else the legacy URL.
+    The <img> tags carry onerror="this.remove()", so a picture that still 404s leaves no broken box."""
+    if not appid:
+        return None
+    return (art_map or {}).get(str(appid)) or f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg"
 
 
 RENDERER_GLOSS = {
@@ -346,6 +379,17 @@ def game_page(game, data, base):
     newest_report = max((str(r.get("date") or "")[:10] for r in reports), default="")
     if ran.get("engine") and str(last or "") >= newest_report:
         engine, macos = ran["engine"], ran.get("macos") or macos
+    # With no dated Highball run, the newest report is the page's evidence, and its date, engine and macOS are
+    # taken from that one report so the stamp never mixes two (highball-db#1769 showed "no dated Highball run
+    # yet" on a page whose report was its whole basis). load() sorts reports oldest first.
+    newest = reports[-1] if reports and not last else {}
+    rep_date = str(newest.get("date") or "")[:10]
+    rep_engine, rep_macos = newest.get("engine"), newest.get("macos")
+    # Reporters type these fields freely ("No idea sorry", two engines in one value, an engine with " · " in it),
+    # so a part counts only when it has the shape of an engine id or a macOS version. The rest is left out,
+    # as a part the report lacks is.
+    rep_engine = rep_engine if isinstance(rep_engine, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", rep_engine) else None
+    rep_macos = rep_macos if isinstance(rep_macos, str) and re.fullmatch(r"[0-9]+(\.[0-9]+){0,3}", rep_macos) else None
     if publisher_block:
         stamp = (f"tested {last}, stopped by the publisher" if last else "the publisher's choice, not a test result")
     elif blocked:
@@ -354,6 +398,11 @@ def game_page(game, data, base):
         bits = [f"last confirmed {last}"]
         if engine: bits.append(f"engine {engine}")
         if macos: bits.append(f"macOS {macos}")
+        stamp = " · ".join(bits)
+    elif newest:
+        bits = [f"reported {rep_date}" if rep_date else "reported"]
+        if rep_engine: bits.append(f"engine {rep_engine}")
+        if rep_macos: bits.append(f"macOS {rep_macos}")
         stamp = " · ".join(bits)
     else:
         stamp = "no dated Highball run yet"
@@ -385,11 +434,11 @@ def game_page(game, data, base):
                    + (f", using the <b>{RENDERER_LABEL.get(rec, rec)}</b> renderer" if rec else "")
                    + f".{tail}")
 
-    art = steam_art(appid)
+    art = steam_art(appid, data["steam_art"])
     head = f"""<div class="wrap">
 <p class="crumbs"><a href="/">Highball</a> › <a href="/database/">Database</a> › {html.escape(title)}</p>
 <div class="gamehead">
-  {f'<img class="art" src="{art}" width="460" height="215" alt="" referrerpolicy="no-referrer">' if art else ''}
+  {f'<img class="art" src="{html.escape(art)}" width="460" height="215" alt="" referrerpolicy="no-referrer" onerror="this.remove()">' if art else ''}
   <div class="meta">
     <span class="pill {cls}">{label}</span>
     <h1>{html.escape(title)} on Mac</h1>
@@ -461,6 +510,17 @@ def game_page(game, data, base):
                         f'predates per-report engine and macOS logging, so those are not recorded for it. '
                         f'<a href="{report_url(game["title"], game.get("steam_appid"))}">'
                         f'A newer report</a> would carry both.</p>')
+        elif newest:
+            # A record's verified block is Highball's own run even without a lastVerified date, so such a page
+            # must not say Highball never ran the game.
+            lead = "No dated Highball run yet." if game.get("verified") else "Not run by Highball yet."
+            e, m = html.escape(rep_engine or ""), html.escape(rep_macos or "")
+            what = (f"ran engine {e} on macOS {m}" if e and m else f"ran engine {e}" if e
+                    else f"ran on macOS {m}" if m else "")
+            d = html.escape(rep_date)
+            said = (f" The newest report, from {d}, {what}." if d and what else f" The newest report is from {d}." if d
+                    else f" The newest report {what}." if what else "")
+            body.append(f'<p class="sub" style="margin-top:.7rem">{lead}{said}</p>')
         else:
             body.append('<p class="sub" style="margin-top:.7rem">No dated Highball run yet. When one lands it '
                         'records the renderer, the engine build and the macOS version it was seen on — which is '
@@ -559,16 +619,16 @@ def game_page(game, data, base):
                   og_image=art, jsonld=ld)
 
 
-def prediction_page(appid, rec, base, slug):
+def prediction_page(appid, rec, base, slug, art_map=None):
     title = rec["title"]
     pred = rec.get("macPrediction", "maybe")
     plabel, pcls = PRED_LABEL.get(pred, ("Unknown", "warn"))
     acs = rec.get("anticheat") or []
-    art = steam_art(appid)
+    art = steam_art(appid, art_map)
     body = f"""<div class="wrap">
 <p class="crumbs"><a href="/">Highball</a> › <a href="/database/">Database</a> › {html.escape(title)}</p>
 <div class="gamehead">
-  {f'<img class="art" src="{art}" width="460" height="215" alt="" referrerpolicy="no-referrer">' if art else ''}
+  {f'<img class="art" src="{html.escape(art)}" width="460" height="215" alt="" referrerpolicy="no-referrer" onerror="this.remove()">' if art else ''}
   <div class="meta">
     <span class="pill {pcls}">{plabel} (prediction)</span>
     <h1>{html.escape(title)} on Mac</h1>
@@ -911,7 +971,7 @@ def main():
             if s in used:
                 s = f"{s}-{appid}"
             used.add(s)
-            write(a.out, f"/games/{s}/", prediction_page(appid, rec, a.base, s))
+            write(a.out, f"/games/{s}/", prediction_page(appid, rec, a.base, s, data["steam_art"]))
             p = PRED_LABEL.get(rec.get("macPrediction", "maybe"), ("Unknown", "warn"))
             pred_index[appid] = {"t": rec.get("title", ""), "s": s, "p": p[0], "c": p[1],
                                  "pt": rec.get("protonTier", "?"), "n": rec.get("recentReports", 0)}
