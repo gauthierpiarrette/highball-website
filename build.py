@@ -91,11 +91,17 @@ def load(dbpath):
     return d
 
 
+# highball-db Scripts/validate-db.py STEAM_ART_LINK: https, a lowercase *.steamstatic.com host, a plain path.
+STEAM_ART_LINK = re.compile(r"https://[a-z0-9-]+(\.[a-z0-9-]+)*\.steamstatic\.com/[A-Za-z0-9._~%/-]+")
+
+
 def load_steam_art(dbpath):
     """Optional db/steam-art.json: Steam app id (a string) -> https URL of the game's header picture.
     A game whose picture is not at the legacy CDN path showed a broken box (highball-db#1769), so the db can
     name the right URL. Unlike the inputs above, a missing or unreadable file never fails the build: every
-    page then falls back to the legacy URL. Entries that are not an https URL are ignored."""
+    page then falls back to the legacy URL. An entry is used only when it is a plain https link on a
+    *.steamstatic.com host, the same rule as highball-db's validate-db, so a value that slipped past it can't
+    put another host's picture on a page."""
     f = f"{dbpath}/db/steam-art.json"
     if not os.path.exists(f):
         return {}
@@ -108,7 +114,7 @@ def load_steam_art(dbpath):
     if not isinstance(raw, dict):
         print(f"warning: ignoring {f}: not a JSON object", file=sys.stderr)
         return {}
-    return {str(k): v for k, v in raw.items() if isinstance(v, str) and v.startswith("https://")}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str) and STEAM_ART_LINK.fullmatch(v)}
 
 
 # ---------------------------------------------------------------- layout
